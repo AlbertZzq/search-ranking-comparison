@@ -1,59 +1,89 @@
 # Search Ranking Comparison
 
-This project compares four retrieval methods on the University of Glasgow Cranfield collection (1,400 documents, 225 queries):
+This project was developed for INFO 4105 to compare the effectiveness and efficiency of different search engine ranking algorithms using the Cranfield dataset, which contains 1,400 documents and 225 queries.
 
-- TF-IDF with cosine similarity
-- BM25 (`k1=1.5`, `b=0.75`)
-- Dense semantic retrieval using `BAAI/bge-small-en-v1.5`
-- BM25 + Dense Hybrid using Reciprocal Rank Fusion (`k=60`)
+## Ranking Methods
 
-All methods use the same document collection and queries. TF-IDF/BM25 share the project's lowercase tokenizer and stop-word list. Dense retrieval encodes the original title-plus-abstract text, adds the BGE retrieval instruction to queries, and ranks normalized vectors by cosine similarity. Hybrid combines the complete BM25 and Dense rankings.
+The project compares four retrieval methods:
 
-## Requirements
+- **TF-IDF + Cosine Similarity** – ranks documents based on term importance and vector similarity.
+- **BM25** – improves keyword-based retrieval by considering term frequency and document length.
+- **Dense Semantic Retrieval** – uses the BGE model (`BAAI/bge-small-en-v1.5`) to retrieve documents based on semantic similarity.
+- **Hybrid Retrieval (BM25 + Dense RRF)** – combines keyword-based and semantic search results using Reciprocal Rank Fusion.
 
-Tested with Python 3.14 on Windows. The first run requires internet access to download the BGE model. CPU inference is supported; no GPU is required.
+The goal is to explore how traditional keyword-based methods compare with semantic and hybrid approaches.
 
-## Setup on Windows PowerShell
+## Features
+
+- Interactive search interface built with Streamlit
+- Individual and side-by-side ranking comparisons
+- Cranfield benchmark queries
+- Top 10 search results for each method
+- Evaluation metrics including Precision@5, Precision@10, MAP, and NDCG@10
+- Comparison of indexing and query processing time
+- Experimental results and visualization charts
+
+## Installation
+
+The project was tested using Python 3.14 on Windows.
+
+Create and activate a virtual environment:
 
 ```powershell
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
+```
+
+Install the required dependencies:
+
+```powershell
 python -m pip install --upgrade pip
 python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r requirements.txt
 ```
 
-The PyTorch CPU wheel command is intentional. Run it before installing the remaining requirements so the project does not pull a CUDA build. If PowerShell blocks activation, run commands with `.\.venv\Scripts\python.exe -m pip ...` instead.
+An internet connection is required on the first run to download the BGE model. The project can run on a CPU without a GPU.
 
-## Run
+## Usage
 
-Run the four-method experiment. New files are written only to `results/semantic_comparison/`; the original `results/` and `report/` artifacts are retained.
+Run the ranking comparison experiment:
 
-```powershell
+```bash
 python main.py
 ```
 
-Start the interactive search app:
+Launch the interactive search application:
 
-```powershell
+```bash
 streamlit run app.py
 ```
 
-Run all unit and UI tests:
+Run the tests:
 
-```powershell
+```bash
 python -m pytest
 ```
 
-## Results and caches
+## Experimental Results
 
-`results/semantic_comparison/summary.csv` contains aggregate P@5, P@10, MAP, NDCG@10, model load time, index build time, and query time. `per_query_results.csv` contains query-level metrics. `rankings.csv` contains complete document rankings. Six charts and `experimental_results.md` are stored beside them.
+The new experimental results are saved in `results/semantic_comparison/`, including:
 
-The model download and document-vector cache live under `.cache/`, which is ignored by Git. Deleting the cache is safe; the next run will download or encode the required data again. The embedding cache is invalidated when the model revision or document text changes.
+- `summary.csv` – overall evaluation results
+- `per_query_results.csv` – evaluation results for individual queries
+- `rankings.csv` – document rankings for each retrieval method
+- `charts/` – performance comparison charts
+- `experimental_results.md` – detailed experimental report
 
-## Evaluation notes
+The original TF-IDF and BM25 experiment results are also retained.
 
-Binary metrics count positive qrels grades 1-4 as relevant, preserving the original project's P@5, P@10, and MAP behavior. NDCG uses graded gain. The `cranqrel.readme` bundled in the original archive defines grade 1 as a complete answer, 2 as highly relevant, 3 as useful background/method material, and 4 as minimum interest; grade -1 and unjudged documents have zero gain. A public `ir_datasets` Cranfield adapter documents the positive-grade direction in reverse. The generated report records this discrepancy; confirm the intended convention with the course instructor before using NDCG as a definitive conclusion.
+## Evaluation
 
-The experiment excludes model loading from query time and reports it separately. One warm-up query is excluded, query execution order rotates across methods, and index construction includes loading or creating the Dense embedding cache. Timings depend on the machine and cache state. RRF uses `1 / (60 + rank)` with 1-based ranks.
+The four methods are evaluated using the same Cranfield documents and queries. Retrieval effectiveness is measured using Precision@5, Precision@10, MAP, and NDCG@10. Index construction time and query processing time are also recorded to compare computational efficiency.
 
+NDCG is calculated using the relevance grading convention described in the original Cranfield archive. Further details and limitations are discussed in the experimental report.
+
+## Notes
+
+The downloaded model and document embeddings are cached locally in `.cache/` to reduce processing time on subsequent runs.
+
+Since Cranfield is a relatively small collection of aeronautics documents, the experimental results may not generalize to larger or more diverse search datasets.
