@@ -1,89 +1,41 @@
-# Search Ranking Comparison
+# A Comparative Study of Search Engine Ranking Algorithms
 
-This project was developed for INFO 4105 to compare the effectiveness and efficiency of different search engine ranking algorithms using the Cranfield dataset, which contains 1,400 documents and 225 queries.
+This INFO 4105 Streamlit project searches the titles and abstracts of 1,400 Cranfield aeronautics papers. The classroom demo opens with **Compare Both**: TF-IDF + Cosine on the left and BM25 on the right. **Compare All** runs those methods alongside Dense Semantic Retrieval and BM25 + Dense RRF. Each method can also run on its own.
 
-## Ranking Methods
+## Run the project
 
-The project compares four retrieval methods:
-
-- **TF-IDF + Cosine Similarity** – ranks documents based on term importance and vector similarity.
-- **BM25** – improves keyword-based retrieval by considering term frequency and document length.
-- **Dense Semantic Retrieval** – uses the BGE model (`BAAI/bge-small-en-v1.5`) to retrieve documents based on semantic similarity.
-- **Hybrid Retrieval (BM25 + Dense RRF)** – combines keyword-based and semantic search results using Reciprocal Rank Fusion.
-
-The goal is to explore how traditional keyword-based methods compare with semantic and hybrid approaches.
-
-## Features
-
-- Interactive search interface built with Streamlit
-- Individual and side-by-side ranking comparisons
-- Cranfield benchmark queries
-- Top 10 search results for each method
-- Evaluation metrics including Precision@5, Precision@10, MAP, and NDCG@10
-- Comparison of indexing and query processing time
-- Experimental results and visualization charts
-
-## Installation
-
-The project was tested using Python 3.14 on Windows.
-
-Create and activate a virtual environment:
+In a Python virtual environment, install the project requirements. The dense model runs on CPU. On Windows:
 
 ```powershell
-py -3.14 -m venv .venv
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-```
-
-Install the required dependencies:
-
-```powershell
 python -m pip install --upgrade pip
 python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r requirements.txt
+python -m streamlit run app.py
 ```
 
-An internet connection is required on the first run to download the BGE model. The project can run on a CPU without a GPU.
+On macOS/Linux, activate the environment with `source .venv/bin/activate`. The Cranfield archive is included at `data/cran.tar.gz`. The lexical demo runs from this archive. The first dense or hybrid search downloads the pinned BGE model (`BAAI/bge-small-en-v1.5`) and encodes the documents. Model and embedding caches live under `.cache/`.
 
-## Usage
+## Classroom demo
 
-Run the ranking comparison experiment:
+1. On Search, type a custom query or open **Try a Cranfield Benchmark Query**. The five shortcuts cover ground-effect flight (#12), wind tunnel interference (#34), heat transfer (#95), structural fatigue (#108), and sonic boom strength (#183). Choosing one fills in its original text.
+2. Select #34, leave **Compare Both** selected and click **Search**. The separate Search Results page opens in the same tab. TF-IDF ranks Document 516 first and has 0 relevant papers in its first five; BM25 ranks Document 1153 first and has 2.
+3. Click a ranking method on Search Results to update the cards, times, benchmark metrics and URL. Switching methods uses the last submitted query. The search box keeps edits until you press Enter or Search. Expand a paper to read its full abstract, or use Presentation View for larger text. The URL restores the submitted query, method and benchmark ID on refresh.
 
-```bash
+**Evaluation** lets you choose the saved classroom experiment or the four-method benchmark. Both run across the full set of 225 queries. The classroom view includes the three lexical case studies; the four-method view includes cases with the widest and closest AP spread. **About** explains the methods, dataset and evaluation.
+
+## Experiments and tests
+
+```powershell
 python main.py
-```
-
-Launch the interactive search application:
-
-```bash
-streamlit run app.py
-```
-
-Run the tests:
-
-```bash
 python -m pytest
 ```
 
-## Experimental Results
+`python main.py` downloads the model on first use and creates `results/semantic_comparison/` with summary, per-query and ranking CSVs, charts and an experimental report. The tests exercise real dense and hybrid searches and compare the UI with saved outputs. When no four-method results exist, the integration test generates them in a temporary directory. The original lexical CSVs and charts remain in `results/`, with their report in `report/experimental_results.md`.
 
-The new experimental results are saved in `results/semantic_comparison/`, including:
+## How to read the results
 
-- `summary.csv` – overall evaluation results
-- `per_query_results.csv` – evaluation results for individual queries
-- `rankings.csv` – document rankings for each retrieval method
-- `charts/` – performance comparison charts
-- `experimental_results.md` – detailed experimental report
-
-The original TF-IDF and BM25 experiment results are also retained.
-
-## Evaluation
-
-The four methods are evaluated using the same Cranfield documents and queries. Retrieval effectiveness is measured using Precision@5, Precision@10, MAP, and NDCG@10. Index construction time and query processing time are also recorded to compare computational efficiency.
-
-NDCG is calculated using the relevance grading convention described in the original Cranfield archive. Further details and limitations are discussed in the experimental report.
-
-## Notes
-
-The downloaded model and document embeddings are cached locally in `.cache/` to reduce processing time on subsequent runs.
-
-Since Cranfield is a relatively small collection of aeronautics documents, the experimental results may not generalize to larger or more diverse search datasets.
+- TF-IDF uses log term frequency and cosine normalization. BM25 uses positive IDF, `k1=1.5` and `b=0.75`. Both preprocess query and document tokens identically. Dense retrieval uses normalized BGE vectors; hybrid retrieval fuses BM25 and dense ranks using reciprocal rank fusion (`k=60`). Raw scores use different scales.
+- Benchmark results show P@5, P@10, full-ranking Average Precision and graded NDCG@10. Binary metrics count grades 1–4 as relevant. NDCG follows the grade order documented in the Cranfield archive. MAP is the mean AP across the 225 queries. Custom queries have no relevance judgments.
+- The four-method experiment reports model load, index construction and query processing times separately. Its query time includes method-specific preprocessing or encoding. The saved lexical experiment timed scoring and sorting after preprocessing. Timings depend on the machine and run.
