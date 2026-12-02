@@ -32,14 +32,29 @@ def parse_qrels(text):
             relevant[qid].add(doc_id)
     return dict(relevant)
 
-def load_cranfield(archive=ARCHIVE):
+def parse_qrels_grades(text):
+    grades = defaultdict(dict)
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        qid, doc_id, grade = line.split()
+        grades[qid][doc_id] = int(grade)
+    return dict(grades)
+
+def load_cranfield_with_grades(archive=ARCHIVE):
     with tarfile.open(archive, "r:*") as data:
         def read(name):
             return data.extractfile(name).read().decode("utf-8")
         docs_raw = parse_records(read("cran.all.1400"))
         query_raw = parse_records(read("cran.qry"))
-        relevant = parse_qrels(read("cranqrel"))
+        grades = parse_qrels_grades(read("cranqrel"))
     # Glasgow query record numbers skip values; qrels refer to sequential order.
     documents = {r["I"]: (r.get("T", "") + " " + r.get("W", "")).strip() for r in docs_raw}
     queries = {str(i): r.get("W", "") for i, r in enumerate(query_raw, 1)}
+    return documents, queries, grades
+
+def load_cranfield(archive=ARCHIVE):
+    documents, queries, grades = load_cranfield_with_grades(archive)
+    relevant = {qid: {doc_id for doc_id, grade in query_grades.items() if grade > 0}
+                for qid, query_grades in grades.items()}
     return documents, queries, relevant
