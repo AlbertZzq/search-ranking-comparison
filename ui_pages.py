@@ -6,17 +6,23 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-RESULTS = Path(__file__).resolve().parent / "results"
-TFIDF = "TF-IDF + Cosine"
-BM25 = "BM25"
-METHODS = (TFIDF, BM25)
+RESULTS = Path(__file__).resolve().parent / "results" / "semantic_comparison"
+METHODS = (
+    "TF-IDF + Cosine",
+    "BM25",
+    "Dense Semantic Retrieval",
+    "BM25 + Dense RRF",
+)
 RETRIEVAL_METRICS = {
     "precision_at_5": "Precision@5",
     "precision_at_10": "Precision@10",
     "map": "MAP",
+    "ndcg_at_10": "NDCG@10",
 }
 SUMMARY_COLUMNS = {
     **RETRIEVAL_METRICS,
+    "model_load_time_ms": "Model load (ms)",
+    "index_build_time_ms": "Index build (ms)",
     "average_query_time_ms": "Mean query time (ms)",
     "median_query_time_ms": "Median query time (ms)",
 }
@@ -43,32 +49,23 @@ def select_examples(queries):
             if row["query_id"] in queries:
                 scores[row["query_id"]][row["method"]] = float(row["average_precision"])
 
-    gaps = {qid: pair[BM25] - pair[TFIDF] for qid, pair in scores.items()
-            if TFIDF in pair and BM25 in pair}
-    if not gaps:
+    comparisons = {qid: pair for qid, pair in scores.items()
+                   if all(method in pair for method in METHODS)}
+    if not comparisons:
         return [], scores
-
-    examples = []
-    best_bm = max(gaps, key=gaps.get)
-    best_tf = min(gaps, key=gaps.get)
-    if gaps[best_bm] > 0:
-        examples.append((best_bm, "Largest BM25 AP gain"))
-    if gaps[best_tf] < 0:
-        examples.append((best_tf, "Largest TF-IDF AP gain"))
-
-    used = {qid for qid, _ in examples}
-    comparable = [qid for qid in gaps if qid not in used]
-    if comparable:
-        closest = min(comparable, key=lambda qid: (
-            abs(gaps[qid]), -min(scores[qid][TFIDF], scores[qid][BM25]), int(qid)
-        ))
-        examples.append((closest, "Closest AP"))
-    return examples, scores
+    spreads = {qid: max(pair.values()) - min(pair.values())
+               for qid, pair in comparisons.items()}
+    widest = max(spreads, key=spreads.get)
+    examples = [(widest, "Largest AP spread")]
+    closest = min((qid for qid in spreads if qid != widest),
+                  key=lambda qid: spreads[qid], default=None)
+    if closest is not None:
+        examples.append((closest, "Closest AP comparison"))
+    return examples, comparisons
 
 
 @st.cache_data(show_spinner=False)
 def read_example_rankings(query_ids, modified_ns):
-    # The file modification time invalidates these examples when the experiment is rerun.
     rankings = {qid: {method: {} for method in METHODS} for qid in query_ids}
     with (RESULTS / "rankings.csv").open(newline="", encoding="utf-8") as source:
         for row in csv.DictReader(source):
@@ -80,31 +77,14 @@ def read_example_rankings(query_ids, modified_ns):
 
 
 def show_example_ranking(rankings):
-    candidates = set()
-    columns = st.columns(2)
+    columns = st.columns(len(METHODS))
     for column, method in zip(columns, METHODS):
         top_five = sorted(rankings[method].items(), key=lambda item: item[1][0])[:5]
         with column:
-            label = "TF-IDF" if method == TFIDF else method
-            st.markdown(f"**{label} Top 5**")
+            st.markdown(f"**{method} Top 5**")
             for doc_id, (rank, relevant) in top_five:
-                candidates.add(doc_id)
                 suffix = " · relevant" if relevant else ""
                 st.markdown(f"{rank}. Document {doc_id}{suffix}")
-
-    observations = []
-    for method, other in (METHODS, METHODS[::-1]):
-        own, alternative = rankings[method], rankings[other]
-        raised = [doc for doc in candidates if doc in own and doc in alternative
-                  and own[doc][0] < alternative[doc][0]]
-        if raised:
-            doc_id = max(raised, key=lambda doc: (alternative[doc][0] - own[doc][0], -own[doc][0]))
-            observations.append(f"{method} ranked Document {doc_id} #{own[doc_id][0]}. "
-                                f"It was #{alternative[doc_id][0]} in {other}.")
-    if observations:
-        st.markdown(" ".join(observations))
-    elif candidates:
-        st.markdown("The saved rankings show no position changes among the displayed documents that appear in both lists.")
 
 
 def show_results(queries):
@@ -124,28 +104,21 @@ def show_results(queries):
         if higher_columns:
             style = style.highlight_max(subset=higher_columns, color="#e7f2ff")
         st.dataframe(style, hide_index=True, width="stretch")
-        st.caption("Shading marks the higher retrieval values. Times measure scoring and ranking after indexing.")
+        st.caption("Shading marks the higher retrieval values. Model load and index construction are reported separately from query time.")
     else:
         st.info("The experiment summary is unavailable. Run the experiment to generate it.")
 
     st.subheader("Comparison Charts")
-    charts = ["precision_at_5.png", "precision_at_10.png", "map.png", "query_time.png"]
+    charts = [
+        "precision_at_5.png", "precision_at_10.png", "map.png",
+        "ndcg_at_10.png", "index_build_time.png", "query_time.png",
+    ]
     columns = st.columns(2)
     for index, name in enumerate(charts):
         path = RESULTS / "charts" / name
         if path.is_file():
             with columns[index % 2]:
                 st.image(str(path), width="stretch")
-
-    if all(method in summary for method in METHODS):
-        st.subheader("BM25 Improvement over TF-IDF")
-        changes = []
-        for column, label in RETRIEVAL_METRICS.items():
-            baseline = summary[TFIDF][column]
-            delta = f"{(summary[BM25][column] - baseline) / baseline:+.2%}" if baseline else "undefined"
-            changes.append(f"**{label}** {delta}")
-        st.markdown(" · ".join(changes))
-        st.caption("For this Cranfield experiment, relative change divides the difference by the TF-IDF value.")
 
     st.subheader("Performance Across Queries")
     examples, scores = select_examples(queries)
@@ -154,12 +127,12 @@ def show_results(queries):
         return
     st.caption("Examples are selected from the largest AP gains for each method and the closest AP comparison.")
     for qid, reason in examples:
-        left, right = scores[qid][TFIDF], scores[qid][BM25]
-        winner = "Tie" if left == right else BM25 if right > left else TFIDF
+        values = scores[qid]
+        winner = max(values, key=values.get)
         st.markdown(f"#### Query #{qid} · {reason}")
         st.write(queries[qid])
-        st.markdown(f"**TF-IDF Average Precision** {left:.4f} · **BM25 Average Precision** {right:.4f} · "
-                    f"**Better result in this query** {winner}")
+        scores_text = " · ".join(f"**{method}** {values[method]:.4f}" for method in METHODS)
+        st.markdown(f"{scores_text} · **Highest AP** {winner}")
 
     st.subheader("Example Ranking Analysis")
     path = RESULTS / "rankings.csv"
@@ -175,9 +148,9 @@ def show_results(queries):
 
 def show_about(document_count, query_count):
     st.title("A Comparative Study of Search Engine Ranking Algorithms")
-    st.write("This INFO 4105 project compares TF-IDF with cosine similarity and BM25 under the same "
-             "experimental conditions. It measures retrieval effectiveness and query processing "
-             "performance using the Cranfield collection.")
+    st.write("This INFO 4105 project compares TF-IDF with cosine similarity, BM25, BGE dense retrieval, "
+             "and BM25-Dense RRF under shared Cranfield queries. It measures retrieval effectiveness, "
+             "index construction, and query processing time.")
 
     st.subheader("Cranfield Dataset")
     st.markdown(f"""
@@ -195,11 +168,11 @@ def show_about(document_count, query_count):
           <span class="workflow-arrow" aria-hidden="true">↓</span>
           <span>Indexing</span>
           <span class="workflow-arrow" aria-hidden="true">↓</span>
-          <div class="workflow-branch"><span>TF-IDF + Cosine Similarity</span><span>BM25</span></div>
+          <div class="workflow-branch"><span>TF-IDF + Cosine</span><span>BM25</span><span>Dense BGE</span><span>BM25 + Dense RRF</span></div>
           <span class="workflow-arrow" aria-hidden="true">↓</span>
           <span>Ranked results</span>
           <span class="workflow-arrow" aria-hidden="true">↓</span>
-          <strong>Precision@5 · Precision@10 · MAP · Query time</strong>
+          <strong>Precision@5 · Precision@10 · MAP · NDCG@10 · Index and query time</strong>
         </div>
     """)
 
@@ -234,6 +207,9 @@ def show_about(document_count, query_count):
              "is the collection average. Repeated query terms contribute once per occurrence.")
     st.markdown("**The core BM25 scoring algorithm was implemented manually in Python for this project.**")
 
+    st.subheader("Dense and Hybrid Retrieval")
+    st.write("Dense retrieval uses BAAI/bge-small-en-v1.5 to encode document text and the query, then ranks normalized vectors by cosine similarity. Hybrid retrieval combines complete BM25 and Dense rankings using Reciprocal Rank Fusion with k=60.")
+
     st.subheader("TF-IDF vs BM25")
     st.markdown("""
 | Feature | TF-IDF + Cosine | BM25 |
@@ -251,22 +227,17 @@ def show_about(document_count, query_count):
 - **Precision@10** is the number of relevant documents in the first ten ranks divided by ten.
 - **Average Precision (AP)** adds the precision at each relevant document’s rank and divides by the total number of known relevant documents for that query.
 - **Mean Average Precision (MAP)** averages AP across the benchmark queries.
-- **Query processing time** covers scoring and sorting after indexing. It excludes data loading, preprocessing and evaluation.
+- **NDCG@10** discounts lower-ranked results and uses the graded qrels. This implementation follows the direction in the archive readme; a public dataset adapter documents a conflicting direction.
+- **Index build time** and **query processing time** are reported separately; query time includes method-specific query encoding/preprocessing and ranking.
 """)
     st.caption("Cranfield grades 1–4 count as relevant. Grade −1 and unjudged documents do not count as relevant.")
 
     st.subheader("Experimental Findings")
     summary = read_summary()
-    if all(method in summary for method in METHODS):
-        if all(summary[BM25][key] > summary[TFIDF][key] for key in RETRIEVAL_METRICS):
-            st.write("In our Cranfield experiment, BM25 achieved higher Precision@5, Precision@10, "
-                     "and MAP than TF-IDF with cosine similarity.")
-        values = " · ".join(f"**{label}** {summary[TFIDF][key]:.4f} → {summary[BM25][key]:.4f}"
-                            for key, label in RETRIEVAL_METRICS.items())
-        st.markdown(f"TF-IDF → BM25. {values}")
-        st.caption("These results reflect this dataset, preprocessing pipeline, parameters and implementation.")
+    if summary:
+        st.write("Current experiment values are available on the Results page. Interpret them within this dataset, model, preprocessing, and timing setup.")
     else:
-        st.info("The experiment summary is unavailable.")
+        st.info("Run `python main.py` to generate the four-method experiment summary.")
 
     st.subheader("Limitations")
     st.markdown(f"""
