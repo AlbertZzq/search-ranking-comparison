@@ -8,13 +8,21 @@ from time import perf_counter
 import streamlit as st
 
 from src.bm25 import BM25Index
-from src.dataset import ARCHIVE, load_cranfield, parse_records
-from src.evaluation import average_precision, precision_at_k
+from src.dataset import ARCHIVE, load_cranfield_with_grades, parse_records
+from src.dense import DenseIndex, load_sentence_model
+from src.evaluation import average_precision, ndcg_at_k, precision_at_k
+from src.hybrid import HybridIndex
 from src.preprocessing import preprocess
 from src.tfidf import TfidfIndex
 
 TOP_K = 10
-METHOD_NAMES = {"TF-IDF + Cosine": "TF-IDF", "BM25": "BM25"}
+METHODS = ("TF-IDF + Cosine", "BM25", "Dense Semantic Retrieval", "BM25 + Dense RRF")
+METHOD_NAMES = {
+    "TF-IDF + Cosine": "TF-IDF",
+    "BM25": "BM25",
+    "Dense Semantic Retrieval": "Dense",
+    "BM25 + Dense RRF": "Hybrid RRF",
+}
 WORD = re.compile(r"([a-zA-Z0-9]+)")
 
 
@@ -24,19 +32,37 @@ class SearchRun:
     benchmark_id: str | None
     rankings: dict[str, list[tuple[str, float]]]
     times: dict[str, float]
-    metrics: dict[str, tuple[float, float, float]]
+    metrics: dict[str, tuple[float, float, float, float]]
 
 
 @st.cache_resource(show_spinner=False)
 def collection():
-    return load_cranfield()
+    return load_cranfield_with_grades()
 
 
 @st.cache_resource(show_spinner=False)
-def prepare_models():
+def prepare_lexical_models():
     documents, _, _ = collection()
     tokens = {doc_id: preprocess(text) for doc_id, text in documents.items()}
     return {"TF-IDF + Cosine": TfidfIndex(tokens), "BM25": BM25Index(tokens)}
+
+
+@st.cache_resource(show_spinner="Loading BGE model and document vectors...")
+def prepare_dense_model():
+    documents, _, _ = collection()
+    encoder = load_sentence_model(device="cpu")
+    return DenseIndex(documents, model=encoder)
+
+
+def prepare_models(methods):
+    models = prepare_lexical_models()
+    if "Dense Semantic Retrieval" in methods or "BM25 + Dense RRF" in methods:
+        models["Dense Semantic Retrieval"] = prepare_dense_model()
+    if "BM25 + Dense RRF" in methods:
+        models["BM25 + Dense RRF"] = HybridIndex(
+            models["BM25"], models["Dense Semantic Retrieval"]
+        )
+    return models
 
 
 @st.cache_data(show_spinner=False)
@@ -50,24 +76,26 @@ def document_fields():
 
 def run_search(query, mode, benchmark_id=None):
     _, _, qrels = collection()
-    relevant = qrels.get(benchmark_id)
-    tokens = preprocess(query)
-    models = prepare_models()
-    visible = tuple(models) if mode == "Compare Both" else (mode,)
+    query_grades = qrels.get(benchmark_id, {}) if benchmark_id else {}
+    relevant = {doc_id for doc_id, grade in query_grades.items() if grade > 0}
+    visible = METHODS if mode == "Compare All" else (mode,)
+    models = prepare_models(visible)
     run = SearchRun(query, benchmark_id, {}, {}, {})
-    # Benchmark evaluation needs both methods and the complete rankings.
-    for method in models if relevant is not None else visible:
+    for method in visible:
         start = perf_counter()
-        ranking = models[method].rank(tokens)
+        if method in {"TF-IDF + Cosine", "BM25"}:
+            ranking = models[method].rank(preprocess(query))
+        else:
+            ranking = models[method].rank(query)
         run.times[method] = (perf_counter() - start) * 1000
-        if method in visible:
-            run.rankings[method] = ranking[:TOP_K]
-        if relevant is not None:
+        run.rankings[method] = ranking[:TOP_K]
+        if benchmark_id:
             doc_ids = [doc_id for doc_id, _ in ranking]
             run.metrics[method] = (
                 precision_at_k(doc_ids, relevant, 5),
                 precision_at_k(doc_ids, relevant, 10),
                 average_precision(doc_ids, relevant),
+                ndcg_at_k(doc_ids, query_grades, 10),
             )
     return run
 
@@ -134,33 +162,23 @@ def show_benchmark_selector(queries):
 
 
 def show_comparison(rankings):
-    tf_ranks, bm_ranks = (
-        {doc_id: rank for rank, (doc_id, _) in enumerate(ranking, 1)}
-        for ranking in rankings.values()
-    )
-    shared = tf_ranks.keys() & bm_ranks.keys()
     st.subheader("Ranking Comparison")
-    st.markdown(
-        f"Documents in both Top {TOP_K}: **{len(shared)}** · "
-        f"TF-IDF unique results: **{len(tf_ranks) - len(shared)}** · "
-        f"BM25 unique results: **{len(bm_ranks) - len(shared)}**"
+    rows = {}
+    for method, ranking in rankings.items():
+        for rank, (doc_id, _) in enumerate(ranking, 1):
+            rows.setdefault(doc_id, {"Document ID": doc_id})[METHOD_NAMES[method]] = rank
+    st.dataframe(
+        [rows[doc_id] for doc_id in sorted(rows, key=int)],
+        hide_index=True,
+        width="stretch",
     )
-    if shared:
-        differences = [
-            {"Document ID": doc_id, "TF-IDF Rank": f"#{tf_ranks[doc_id]}",
-             "BM25 Rank": f"#{bm_ranks[doc_id]}",
-             "Rank Difference": abs(tf_ranks[doc_id] - bm_ranks[doc_id])}
-            for doc_id in sorted(shared, key=tf_ranks.get)
-        ]
-        differences.sort(key=lambda row: row["Rank Difference"], reverse=True)
-        with st.expander("Ranking Differences"):
-            st.table(differences)
 
 
 def show_search_results(run):
     documents, _, qrels = collection()
     terms = list(dict.fromkeys(preprocess(run.query)))
-    relevance = qrels.get(run.benchmark_id, set())
+    query_grades = qrels.get(run.benchmark_id, {}) if run.benchmark_id else {}
+    relevance = {doc_id for doc_id, grade in query_grades.items() if grade > 0}
     fields = document_fields()
     benchmark = f" · Benchmark Query #{run.benchmark_id}" if run.benchmark_id else ""
     times = "".join(f'<span>{METHOD_NAMES[method]} query time: {elapsed:.2f} ms</span>'
@@ -198,16 +216,16 @@ def show_search_results(run):
                 st.subheader("TF-IDF + Cosine Similarity" if method == "TF-IDF + Cosine" else method)
                 show_ranked(documents, fields, ranking, terms, relevance, presentation)
 
-        if len(run.rankings) == 2:
+        if len(run.rankings) > 1:
             show_comparison(run.rankings)
 
         if run.metrics:
             st.subheader("Query Evaluation")
             st.table({
-                "Metric": ["Precision@5", "Precision@10", "Average Precision"],
+                "Metric": ["Precision@5", "Precision@10", "Average Precision", "NDCG@10"],
                 **{METHOD_NAMES[method]: [f"{value:.4f}" for value in values]
                    for method, values in run.metrics.items()},
             })
-            st.caption("Average Precision uses the complete ranking for each method.")
+            st.caption("AP uses the full ranking. NDCG uses the graded Cranfield judgments.")
         else:
             st.caption("Evaluation metrics are available only for Cranfield benchmark queries with relevance judgments.")
