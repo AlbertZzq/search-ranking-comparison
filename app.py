@@ -3,7 +3,7 @@ import streamlit as st
 
 from src.preprocessing import preprocess
 from ui_pages import show_about, show_results
-from ui_search import collection, run_search, show_benchmark_selector, show_search_results
+from ui_search import METHODS, collection, run_search, show_benchmark_selector, show_search_results
 
 
 st.set_page_config(page_title="IR Search", layout="wide", initial_sidebar_state="collapsed")
@@ -75,8 +75,8 @@ if page == "Search":
     with st.container(key="home"):
         st.markdown("""<div class="hero-copy">
           <h1>Search Engine Ranking Algorithm Comparison</h1>
-          <h2>TF-IDF + Cosine Similarity vs BM25</h2>
-          <p>Compare how two ranking algorithms retrieve documents from the Cranfield dataset.</p>
+          <h2>Lexical, Dense Semantic, and Hybrid Ranking</h2>
+          <p>Compare four ranking methods on the Cranfield dataset.</p>
         </div>""", unsafe_allow_html=True)
         with st.form("search_form", border=False):
             field, button = st.columns([6, 1], vertical_alignment="center")
@@ -86,7 +86,7 @@ if page == "Search":
                                       key="search_query")
             with button:
                 submitted = st.form_submit_button("Search", key="submit_search", type="primary")
-            method = st.radio("Ranking method", ["Compare Both", "TF-IDF + Cosine", "BM25"],
+            method = st.radio("Ranking method", ["Compare All", *METHODS],
                               horizontal=True, label_visibility="collapsed", key="method")
         if submitted:
             query = query.strip()
@@ -96,14 +96,18 @@ if page == "Search":
                 benchmark_id = None
 
             if preprocess(query):
-                st.session_state.search_run = run_search(query, method, benchmark_id)
-                st.session_state.pop("search_error", None)
+                try:
+                    st.session_state.search_run = run_search(query, method, benchmark_id)
+                    st.session_state.pop("search_error", None)
+                except Exception as error:
+                    st.session_state.pop("search_run", None)
+                    st.session_state.search_error = f"Search failed: {error}"
             else:
                 st.session_state.pop("search_run", None)
                 st.session_state.search_error = "Enter a query containing searchable terms."
         show_benchmark_selector(benchmark_queries)
         if st.session_state.get("search_error"):
-            st.warning(st.session_state.search_error)
+            st.error(st.session_state.search_error)
     if "search_run" in st.session_state:
         show_search_results(st.session_state.search_run)
 
